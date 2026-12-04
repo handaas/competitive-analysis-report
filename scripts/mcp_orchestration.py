@@ -722,3 +722,65 @@ def collect_direct(
         # No MCP connection available — gracefully degrade to cached reports.
         print(f"⚠️  MCP 连接不可用 ({exc})，回退到缓存报告模式", file=__import__("sys").stderr)
         return _collect_cache(skills_root, enterprise)
+
+
+async def _discover_peers_async(enterprise: str, keyword_type: str, max_peers: int = 3) -> List[str]:
+    """Runtime-probe operation_insight_similar_projects without failing core flow."""
+    peers: List[str] = []
+    try:
+        async with MultiMcpClient() as client:
+            session = await client.ensure_session("operation")
+            tools_res = await session.list_tools()
+            tool_names = {t.name for t in getattr(tools_res, "tools", []) or []}
+            if "operation_insight_similar_projects" not in tool_names:
+                return []
+            res = await client.call(
+                "operation",
+                "operation_insight_similar_projects",
+                {"matchKeyword": enterprise, "keywordType": keyword_type},
+            )
+            for item in _first_list(res):
+                if isinstance(item, dict):
+                    cname = str(item.get("name") or item.get("enterpriseName") or item.get("companyName") or "").strip()
+                    if cname and cname != enterprise and cname not in peers:
+                        peers.append(cname)
+                if len(peers) >= max_peers:
+                    break
+    except Exception:
+        return []
+    return peers
+
+
+def discover_peers(enterprise: str, keyword_type: str = "name", *, max_peers: int = 3, dry_run: bool = False) -> List[str]:
+    """Optional peer discovery (returns empty list gracefully on dry-run or unavailable MCP)."""
+    if dry_run:
+        return []
+    return asyncio.run(_discover_peers_async(enterprise, keyword_type, max_peers=max_peers))
+
+
+def collect_peer_profiles(
+    peers: List[str],
+    keyword_type: str,
+    *,
+    dry_run: bool,
+    skills_root: str,
+    detail_max_pages: Optional[int] = None,
+) -> List[tuple[str, Dict[str, Any]]]:
+    """Collect multi-domain normalized profiles for each requested competitor (max 4)."""
+    out: List[tuple[str, Dict[str, Any]]] = []
+    for comp in peers[:4]:
+        cname = str(comp or "").strip()
+        if not cname:
+            continue
+        try:
+            data = collect_direct(
+                cname,
+                keyword_type,
+                dry_run=dry_run,
+                skills_root=skills_root,
+                detail_max_pages=detail_max_pages,
+            )
+        except Exception:
+            data = {"_meta": {"enterprise": cname, "resolved": {"enterprise": cname, "resolved": False}}}
+        out.append((cname, data))
+    return out

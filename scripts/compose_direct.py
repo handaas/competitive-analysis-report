@@ -4,8 +4,13 @@
 from __future__ import annotations
 import datetime as dt
 import json
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 import mcp_orchestration as orch
+from competitor_benchmark import build_competitor_benchmark_model
+from comp_hygiene import clean_peer_list, clean_raw_domain_data, audit_benchmark_entities
+from comp_forensics import build_comp_forensics
+from comp_conclusions import synthesize_comp_conclusions
+from comp_cross_probe import probe_competitor_links_and_clashes
 
 REPORT_TYPE = "competitive_analysis_direct"
 BANNER = "企业竞争基准事实画像"
@@ -131,6 +136,17 @@ _FIELD_LABELS = {
     "appearanceDesignPatentCount": "外观设计",
     "patentDivAppLegal": "法律状态",
     "patentCount": "数量",
+    "title": "标题",
+    "publishDate": "发布日期",
+    "infoType": "公告类型",
+    "projectRegion": "项目区域",
+    "province": "省份",
+    "city": "城市",
+    "district": "区县",
+    "subjectMatterList": "标的",
+    "purchasingBidderList": "相关方",
+    "role": "角色",
+    "name": "名称",
 }
 
 
@@ -204,6 +220,46 @@ def _one_line(value: Any) -> str:
                 f"{value.get('month')} 负面 {stats.get('negative', 0)} / "
                 f"正面 {stats.get('positive', 0)}"
             )
+        if any(k in value for k in ("biddingId", "purchasingBidderList", "subjectMatterList")) and (
+            value.get("title") or value.get("infoType")
+        ):
+            date_s = str(value.get("publishDate") or "").strip()[:10]
+            itype = str(value.get("infoType") or "").strip()
+            title = str(value.get("title") or "").strip()
+            reg = value.get("projectRegion")
+            reg_s = ""
+            if isinstance(reg, dict):
+                reg_s = "".join(str(reg.get(k) or "").strip() for k in ("province", "city", "district"))
+            elif isinstance(reg, str):
+                reg_s = reg.strip()
+            matters = value.get("subjectMatterList")
+            if isinstance(matters, (list, tuple)):
+                mat_s = "、".join(str(x).strip() for x in matters if str(x).strip())
+            else:
+                mat_s = str(matters or "").strip()
+            parties_raw = value.get("purchasingBidderList") or []
+            party_parts: List[str] = []
+            if isinstance(parties_raw, (list, tuple)):
+                for p in parties_raw[:4]:
+                    if isinstance(p, dict):
+                        pn = str(p.get("name") or "").strip()
+                        pr = str(p.get("role") or "").strip()
+                        if pn:
+                            party_parts.append(f"{pn}[{pr}]" if pr else pn)
+                    elif p:
+                        party_parts.append(str(p).strip())
+            meta_bits = [
+                b
+                for b in (
+                    reg_s,
+                    f"标的：{mat_s}" if mat_s else "",
+                    f"相关方：{'、'.join(party_parts)}" if party_parts else "",
+                )
+                if b
+            ]
+            prefix = " ".join(x for x in (date_s, f"[{itype}]" if itype else "") if x)
+            core_t = f"{prefix} {title}".strip() if prefix else title
+            return f"{core_t}（{'；'.join(meta_bits)}）" if meta_bits else (core_t or "-")
         if "year" in value and any(str(k).endswith("Count") for k in value):
             parts = [
                 f"{_FIELD_LABELS.get(str(k), k)} {_num_text(v)}"
@@ -213,7 +269,7 @@ def _one_line(value: Any) -> str:
             return f"{value.get('year')} 年：" + "、".join(parts)
         parts = []
         for key, item in value.items():
-            if item in (None, "", "-", [], {}):
+            if item in (None, "", "-", [], {}) or str(key) in ("biddingId", "nameId", "entityId"):
                 continue
             parts.append(f"{_FIELD_LABELS.get(str(key), key)} {_one_line(item)}")
         return "；".join(parts)
@@ -388,13 +444,23 @@ def apply_content_review(
 
 
 def build_direct_payload(
-    enterprise: str, keyword_type: str, *, dry_run: bool, skills_root: str,
-    max_pages: Optional[int] = None, calls: Any = None,
+    enterprise: str,
+    keyword_type: str,
+    *,
+    dry_run: bool,
+    skills_root: str,
+    max_pages: Optional[int] = None,
+    calls: Any = None,
+    competitors: Optional[Sequence[str]] = None,
+    discover_peers: bool = False,
+    deep_probe: bool = False,
+    probe_top: int = 10,
 ) -> Dict[str, Any]:
     data = orch.collect_direct(
         enterprise, keyword_type, dry_run=dry_run, skills_root=skills_root,
         detail_max_pages=max_pages,
     )
+    data, raw_list_stats = clean_raw_domain_data(data)
     meta = data.get("_meta") or {}
     evidence = calls
     if evidence is None:
@@ -576,11 +642,59 @@ def build_direct_payload(
                 "如需更多明细页，请先规划所需结论与数据维度，再用 --max-pages N 明确页数预算；"
                 "若预算不足以支撑关键结论，必须说明证据缺口与预计所需额外页数，不得悄悄降级结论或扩大计费范围。"
             )
-            report["abstract"] += budget_note
-            report["summary"] += budget_note
             report["caliber"]["limit"] += budget_note
         for note in (meta.get("schema_limited") or {}).values():
-            report["abstract"] += note
-            report["summary"] += note
             report["caliber"]["limit"] += note
-    return apply_content_review(report, evidence)
+    reviewed = apply_content_review(report, evidence)
+    comp_list, peer_audit = clean_peer_list(canon, list(competitors or []), max_peers=4)
+    if not comp_list and discover_peers:
+        discovered = orch.discover_peers(canon, keyword_type, max_peers=3, dry_run=dry_run)
+        comp_list, peer_audit = clean_peer_list(canon, discovered, max_peers=4)
+    peer_profiles: Optional[List[tuple[str, Any]]] = None
+    if comp_list and not dry_run:
+        raw_peers = orch.collect_peer_profiles(
+            comp_list, keyword_type, dry_run=False, skills_root=skills_root, detail_max_pages=max_pages
+        )
+        peer_items: List[tuple[str, Any]] = []
+        if isinstance(raw_peers, Mapping):
+            peer_items = list(raw_peers.items())
+        elif isinstance(raw_peers, (list, tuple)):
+            for entry in raw_peers:
+                if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                    peer_items.append((str(entry[0]), entry[1]))
+        if peer_items:
+            peer_profiles = []
+            for pname, pdata in peer_items:
+                if isinstance(pdata, Mapping):
+                    cleaned_p, p_stats = clean_raw_domain_data(pdata)
+                    raw_list_stats["raw_rows"] += p_stats["raw_rows"]
+                    raw_list_stats["removed_rows"] += p_stats["removed_rows"]
+                    raw_list_stats["clean_rows"] += p_stats["clean_rows"]
+                    peer_profiles.append((pname, cleaned_p))
+                else:
+                    peer_profiles.append((pname, pdata))
+    bench = build_competitor_benchmark_model(
+        reviewed,
+        peer_profiles=peer_profiles,
+        competitors_requested=comp_list,
+        dry_run=dry_run,
+    )
+    reviewed.setdefault("core_analysis", {})["competitor_benchmark"] = bench
+    data_hygiene = audit_benchmark_entities(
+        bench.get("entities") or [],
+        peer_audit=peer_audit,
+        raw_list_stats=raw_list_stats,
+    )
+    probe_res: Optional[Dict[str, Any]] = None
+    entity_names = list(bench.get("entity_names") or [])
+    if (not dry_run) and deep_probe and probe_top > 0 and len(entity_names) >= 2:
+        probe_res = probe_competitor_links_and_clashes(entity_names, max_entities=probe_top)
+    reviewed["core_analysis"]["comp_forensics"] = build_comp_forensics(
+        bench,
+        probe_result=probe_res,
+        dry_run=dry_run,
+        deep_probe_enabled=bool(deep_probe),
+    )
+    reviewed.setdefault("data_source", {})["data_hygiene"] = data_hygiene
+    reviewed["data_source"]["enabled_modules"] = {"deep_probe_enabled": bool(deep_probe)}
+    return synthesize_comp_conclusions(reviewed)

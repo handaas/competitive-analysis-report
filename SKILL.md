@@ -1,13 +1,31 @@
 ---
 name: competitive-analysis-report
-description: Use for generating a 单企业竞争基准画像 (竞争分析, 竞品画像, 技术基准, 市场竞争). Directly connects to 7 MCP servers (enterprise / operation / patent / trademark / bidding / news / qualification). With only one enterprise input it reports evidence-backed baseline observations, not a multi-enterprise comparison, ranking, or market-share conclusion.
+description: Use for 竞品业态分析 and multi-entity competitive benchmarking (竞争分析, 竞品画像, 横向对标, Battlecard). Connects to 7 MCP servers (enterprise / operation / patent / trademark / bidding / news / qualification) and outputs a 5-sheet benchmark workbook (.xlsx), 9-slide 16:9 PPTX briefing deck (.pptx), offline interactive radar sandbox (.html), and audited reports. With only one enterprise input it reports strictly evidence-backed baseline facts without rankings or leading claims; with --competitors or --discover-peers it runs 1 vs N comparison.
 ---
 
-# 竞争分析报告
+# 竞品业态分析（单企业竞争基准 & 1 vs N 横向攻防）
 
 ## 定位
 
-单企业竞争基准画像 skill。**直接连接 7 个 MCP server**（工商 / 经营 / 专利 / 商标 / 标讯 / 舆情 / 资质），获取多源原始数据。只有一个主体时，报告只给出该主体的基准观察；未提供可比企业或行业样本时，不得声称“领先”、“排名”或“份额”。
+面向 **竞品业态分析** 场景的多源对标 Skill：**直接连接 7 个 MCP server**（工商 / 经营 / 专利 / 商标 / 标讯 / 舆情 / 资质）。
+
+- **单企业基线模式**（默认，不传 `--competitors` / `--discover-peers`）：严格只给出该主体的客观基准事实与缺口观察；**绝不**生成竞争总分、雷达分、排名、领先性或市场份额结论。
+- **1 vs N 横向对标模式**（传入 `--competitors "竞品A,竞品B"` 最多 4 家，或 `--discover-peers` 探测同行）：在保持单企防线同时，额外产出 5-Sheet《竞品多维横向对标矩阵.xlsx》、9 页 16:9《竞品多维业态攻防汇报.pptx》及纯离线交互《竞品雷达对比沙盘.html》（可用 `--no-deliverables` 关闭）。雷达相对刻度仅反映样本池内部归一化对比，不代表行业排名；缺失值保持 `-`（不补 0），负面舆情单列核验、绝不用正面声量抵消；**按需关闭的 L4 穿透模块（`--no-deep-probe`）必须在 Excel、PPTX 与沙盘 HTML 中彻底隐藏，禁止展示“未启用”空壳**。
+
+## 分析前需求澄清（表单点选，内置猜想）
+
+若用户仅给出一家目标企业或宽泛竞品对比诉求，**在调用计费 MCP 前先发起一轮轻量点选表单澄清**（优先调用 `ask_question` 交互表单，每题首项预填基于上下文推导的 `(推荐)` 猜想；若用户已明确全部参数或指示按默认全量执行，则直接采纳 `(推荐)` 跳过）：
+
+1. **对标模式选择（单选）**：`1 vs N 指定竞品横向攻防对标（传 --competitors）(推荐)` / `自动探测同赛道同行对比（--discover-peers）` / `仅输出单企业 7 域客观基准画像（无排名）`
+2. **可选深度穿透模块（多选，未选即在全部交付物彻底隐藏）**：
+   - `L4 跨工商/招投标 MCP 排查“表面竞品实为关联方”（四级股权/高管交叉）+ 招采同买家正面交锋 (推荐)` → 未选传 `--no-deep-probe`
+3. **穿透主体数量上限（单选）**：`覆盖全量对比主体 Top 10 (推荐)` / `仅核心前 5 家主体（--probe-top 5）`
+
+- **采样分页预算（单选，按需控制计费与统计置信度）**：`快速 1 页（默认初筛，--max-pages 1）` / `标准 5 页（推荐，兼顾复购/分布规律与成本，--max-pages 5）` / `深度 20 页（全量深挖，--max-pages 20）`。若单页截断样本 `< 30` 条，结论引擎自动将明细级发现标注为「样本观察」并在摘要提示扩页建议。
+
+## MCP 回数第一步：数据质检与清洗加工（强制）
+
+获取目标主企及竞品名单与 7 域 MCP 数据后，**第一步必须调用 `comp_hygiene.py` 执行清洗加工**：按归一化主体键（全/半角括号、空白、大小写）清洗竞品名单（**严防自比与括号变体重复入池**）、去重各域明细列表、校验专利/商标/舆情等可比指标逻辑一致性（缺失原样标 `-` 绝不补 0），将审计写入 `data_source.data_hygiene` 后再执行多维差距分析与交付物渲染。
 
 - MCP 返回的嵌套 JSON 字符串（如金额 `{"coinType":"人民币","value":430000000.0}`、地址 `{"city":"杭州市",...}`）必须解析为可读文本（如"4.30 亿 人民币"、"浙江省杭州市"），绝不在报告正文、表格或指标中输出原始 JSON 字符串。
 - 报告所有章节标题、指标卡标签必须用中文；`core_analysis.sections` 的 `title` 字段必须中文，不可显示英文 key（如 `holders`、`investments`）。
@@ -83,12 +101,16 @@ description: Use for generating a 单企业竞争基准画像 (竞争分析, 竞
 以下采集示例只生成待审校草稿（`data_source.semantic_review.status=pending`）；最终报告须按上方门禁用 `review_report.py` 生成。
 
 ```bash
-# 默认：直连多 MCP（明细接口按默认 1 页预算采集并披露 total）
+# 默认：单企业竞争基准（严禁生成排名与领先声明，明细按默认 1 页预算采集）
 python scripts/compose_fusion_report.py --enterprise "某公司" --output output/竞争.json --report-output output/竞争.html
+# 1 vs N 竞品横向攻防全套交付（5-Sheet对标Excel + 9页PPTX汇报 + 离线雷达沙盘HTML）
+python scripts/compose_fusion_report.py --enterprise "某公司" --competitors "竞品甲公司,竞品乙公司,竞品丙公司" --output output/竞争.json --report-output output/竞争.html
+# 联网按需探测同赛道同行企业对比（需 enterprise-operation MCP 在线）
+python scripts/compose_fusion_report.py --enterprise "某公司" --discover-peers --output output/竞争.json --report-output output/竞争.html
 # 明确扩大明细页数预算（每页计费，先规划结论与维度再定）
 python scripts/compose_fusion_report.py --enterprise "某公司" --max-pages 3 --output output/竞争.json --report-output output/竞争.html
-# dry-run
-python scripts/compose_fusion_report.py --enterprise "某公司" --dry-run --output output/竞争.json --report-output output/竞争.html
+# dry-run（单企业与 1 vs N 均支持离线演练）
+python scripts/compose_fusion_report.py --enterprise "某公司" --competitors "同行标杆甲公司,同行标杆乙公司" --dry-run --output output/竞争.json --report-output output/竞争.html
 ```
 
 ### 付费主体校验与批次
