@@ -189,17 +189,17 @@ python scripts/compose_fusion_report.py \
   --pdf-output output/report.pdf
 ```
 
-同时产出高价值竞品攻防交付套件与向后兼容的标准报告：
+同时产出以下文件：
 
 | 文件 | 说明 |
 | --- | --- |
-| `output/竞品多维横向对标矩阵_<主企>.xlsx` | 5-Sheet 横向对标台账（管理层总览 / 7 维核心指标含均值最大值公式 / 雷达相对刻度 / 逐家 Battlecard / 数据源缺口） |
-| `output/竞品多维业态攻防汇报_<主企>.pptx` | 9 页 16:9 高管汇报错位攻防演示文稿（含知识产权壁垒柱图、风险红黄灯矩阵与 Battlecard） |
-| `output/竞品雷达对比沙盘_<主企>.html` | 纯离线交互对比沙盘（ECharts 静态 SVG 雷达图+柱图、主体复选框开关、维度过滤与 CSV 导出，零外部 CDN） |
-| `output/report.html` / `output/report.md` / `output/report.json` | 向后兼容的标准报告与结构化数据（单企基线不含任何排名/评分） |
+| `output/report.html` | 浏览器直接打开，无需 Node / 服务器 / 网络；图表先显示内嵌静态 SVG，允许 JavaScript 时增强交互 |
+| `output/report.md` | Markdown 格式，适合放入 Wiki / 文档系统 |
+| `output/report.json` | 结构化原始数据，含各维度评分与证据 |
 | `output/report.pdf` | 打印友好版，需安装 Playwright；含图表的生成另需 Node.js |
-
-> 传入 `--competitors "竞品A,竞品B"` 或 `--discover-peers` 即可开启 `1 vs N` 多主体横向对标；未传竞品时保持严格单企基准事实输出（绝不计算排名或竞争力分）。加 `--no-deliverables` 仅导出标准三件套。
+| `output/竞品多维横向对标矩阵_<主企>.xlsx` | 多工作表竞品对比台账，汇总各维度指标明细与逐家企业对比视图 |
+| `output/竞品多维业态攻防汇报_<主企>.pptx` | 16:9 竞品对比汇报演示文稿，涵盖多维度指标、风险概览与对比摘要 |
+| `output/竞品雷达对比沙盘_<主企>.html` | 离线交互竞品对比看板，支持主体勾选对比、维度筛选与 CSV 导出，浏览器直接打开 |
 
 ### 聚合已有原子报告
 
@@ -212,6 +212,8 @@ python scripts/compose_fusion_report.py \
   --output output/report.json \
   --report-output output/report.html
 ```
+
+可选参数：传入 `--competitors "竞品A,竞品B"` 或 `--discover-peers` 可开展多主体横向对比；附加 `--no-deliverables` 时仅生成基础报告。
 
 HTML 打开时先显示生成期内嵌的静态 SVG 图表，无需 JavaScript；允许 JavaScript 时再以 ECharts 增强 tooltip、图例等交互，交互失败仍保留静态图表。静态优先渲染不保证会剥离 SVG / 图片或只展示 HTML 源码的平台能显示图表。
 
